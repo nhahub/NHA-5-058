@@ -1,0 +1,142 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() { return request.auth != null; }
+    function owner(uid) { return signedIn() && request.auth.uid == uid; }
+    function userRole() {
+      return signedIn()
+        ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role
+        : null;
+    }
+    function isAdmin() { return signedIn() && userRole() == 'admin'; }
+    function isCustomer() { return signedIn() && userRole() == 'customer'; }
+    function isProvider() { return signedIn() && userRole() == 'provider'; }
+
+    match /users/{uid} {
+      allow read: if owner(uid) || isAdmin();
+      allow create: if owner(uid)
+        && request.resource.data.role in ['customer', 'provider']
+        && request.resource.data.email == request.auth.token.email;
+      allow update: if (owner(uid)
+        && request.resource.data.role == resource.data.role
+        && request.resource.data.email == resource.data.email
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'fullName', 'phone', 'specialty', 'address', 'avatar', 'updatedAt'
+        ])) || isAdmin();
+      allow delete: if isAdmin();
+    }
+
+    match /providers/{uid} {
+      allow read: if true;
+      allow create: if owner(uid)
+        && getAfter(/databases/$(database)/documents/users/$(uid)).data.role == 'provider';
+      allow update: if (owner(uid)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'fullName', 'specialty', 'location', 'bio', 'hourlyRate', 'avatar', 'updatedAt'
+        ])
+        && request.resource.data.rating == resource.data.rating
+        && request.resource.data.reviewsCount == resource.data.reviewsCount) || isAdmin();
+      allow delete: if isAdmin();
+    }
+
+    match /services/{serviceId} {
+      allow read: if resource.data.active == true
+        || (signedIn() && resource.data.providerId == request.auth.uid)
+        || isAdmin();
+      allow create: if isProvider()
+        && request.resource.data.providerId == request.auth.uid
+        && request.resource.data.keys().hasAll([
+          'providerId', 'title', 'category', 'description', 'price', 'active', 'createdAt', 'updatedAt'
+        ])
+        && request.resource.data.keys().hasOnly([
+          'providerId', 'title', 'category', 'description', 'price', 'active', 'createdAt', 'updatedAt'
+        ])
+        && request.resource.data.title is string
+        && request.resource.data.category is string
+        && request.resource.data.description is string
+        && request.resource.data.price is number && request.resource.data.price >= 0
+        && request.resource.data.active is bool
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time;
+      allow update: if (signedIn()
+        && resource.data.providerId == request.auth.uid
+        && request.resource.data.providerId == resource.data.providerId
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'title', 'category', 'description', 'price', 'active', 'updatedAt'
+        ])
+        && request.resource.data.title is string
+        && request.resource.data.category is string
+        && request.resource.data.description is string
+        && request.resource.data.price is number && request.resource.data.price >= 0
+        && request.resource.data.active is bool
+        && request.resource.data.updatedAt == request.time) || isAdmin();
+      allow delete: if (signedIn() && resource.data.providerId == request.auth.uid) || isAdmin();
+    }
+
+    match /bookings/{bookingId} {
+      allow read: if signedIn() && (
+        resource.data.customerId == request.auth.uid
+        || resource.data.providerId == request.auth.uid
+        || isAdmin()
+      );
+      allow create: if isCustomer()
+        && request.resource.data.keys().hasAll([
+          'customerId', 'customerName', 'customerPhone', 'providerId', 'providerName',
+          'service', 'date', 'notes', 'price', 'status', 'createdAt', 'updatedAt'
+        ])
+        && request.resource.data.keys().hasOnly([
+          'customerId', 'customerName', 'customerPhone', 'providerId', 'providerName',
+          'service', 'date', 'notes', 'price', 'status', 'createdAt', 'updatedAt'
+        ])
+        && request.resource.data.customerId == request.auth.uid
+        && request.resource.data.providerId != request.auth.uid
+        && exists(/databases/$(database)/documents/providers/$(request.resource.data.providerId))
+        && get(/databases/$(database)/documents/users/$(request.resource.data.providerId)).data.role == 'provider'
+        && request.resource.data.service is string
+        && request.resource.data.date is string
+        && request.resource.data.notes is string && request.resource.data.notes.size() > 0
+        && request.resource.data.price is number && request.resource.data.price >= 0
+        && request.resource.data.status == 'Pending'
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time;
+      allow update: if (signedIn()
+        && resource.data.customerId == request.auth.uid
+        && resource.data.status == 'Pending'
+        && request.resource.data.status == 'Cancelled'
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt'])
+        && request.resource.data.updatedAt == request.time)
+        || (isProvider()
+          && resource.data.providerId == request.auth.uid
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt'])
+          && request.resource.data.updatedAt == request.time
+          && ((resource.data.status == 'Pending' && request.resource.data.status in ['Confirmed', 'Cancelled'])
+            || (resource.data.status == 'Confirmed' && request.resource.data.status in ['Completed', 'Cancelled'])))
+        || isAdmin();
+      allow delete: if isAdmin();
+    }
+
+    match /reviews/{reviewId} {
+      allow read: if true;
+      allow create: if isCustomer()
+        && request.resource.data.customerId == request.auth.uid
+        && request.resource.data.bookingId == reviewId
+        && !exists(/databases/$(database)/documents/reviews/$(reviewId))
+        && get(/databases/$(database)/documents/bookings/$(request.resource.data.bookingId)).data.customerId == request.auth.uid
+        && get(/databases/$(database)/documents/bookings/$(request.resource.data.bookingId)).data.status == 'Completed'
+        && request.resource.data.rating is int
+        && request.resource.data.rating >= 1 && request.resource.data.rating <= 5
+        && request.resource.data.comment is string
+        && request.resource.data.comment.size() > 0;
+      allow update, delete: if isAdmin();
+    }
+
+    match /notifications/{notificationId} {
+      allow read: if signedIn() && resource.data.userId == request.auth.uid;
+      allow update: if signedIn()
+        && resource.data.userId == request.auth.uid
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['unread']);
+      allow delete: if signedIn() && resource.data.userId == request.auth.uid;
+      allow create: if isAdmin();
+    }
+  }
+}

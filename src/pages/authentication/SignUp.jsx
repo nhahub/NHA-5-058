@@ -1,14 +1,24 @@
 import { useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
+import {
+  createUserWithEmailAndPassword,
+  sendEmailVerification,
+} from "firebase/auth";
+import { doc, writeBatch, serverTimestamp } from "firebase/firestore";
+import { auth, db } from "../../firebase";
+import { useAuth } from "../../context/AuthContext";
+import { SPECIALTIES } from "../../constants/specialties";
 import "../../styles/auth.css";
 
 export default function SignUp() {
   const navigate = useNavigate();
+  const { login } = useAuth();
+  const [loading, setLoading] = useState(false);
 
-  // حالة لتحديد نوع الحساب: عميل أو مقدم خدمة
+
   const [role, setRole] = useState("customer");
 
-  // حالة لتجميع بيانات الفورم في كائن واحد
+
   const [formData, setFormData] = useState({
     fullName: "",
     email: "",
@@ -27,23 +37,22 @@ export default function SignUp() {
     setError("");
   };
 
-  // تنفيذ التسجيل عند الضغط على الزرار
-  const handleSubmit = (e) => {
-    e.preventDefault(); // منع إعادة تحميل الصفحة
 
-    // 1. التأكد إن الحقول الأساسية مش فاضية
+  const handleSubmit = async (e) => {
+    e.preventDefault(); 
+
     if (!formData.fullName.trim() || !formData.email.trim() || !formData.phone.trim()) {
       setError("Please fill in all required fields.");
       return;
     }
 
-    // 2. لو مقدم خدمة، لازم يختار تخصصه
+
     if (role === "provider" && !formData.specialty) {
       setError("Please select your specialty as a service provider.");
       return;
     }
 
-    // 3. التأكد من طول وتطابق كلمة المرور
+   
     if (formData.password.length < 6) {
       setError("Password must be at least 6 characters long.");
       return;
@@ -54,17 +63,74 @@ export default function SignUp() {
       return;
     }
 
-    // 4. حفظ البيانات مؤقتاً لحين تفعيل الإيميل في الخطوة التالية
-    const pendingUser = {
-      fullName: formData.fullName,
-      email: formData.email,
-      phone: formData.phone,
-      role,
-      ...(role === "provider" && { specialty: formData.specialty }),
-    };
+   
+    const safeRole = role === "provider" ? "provider" : "customer";
 
-    localStorage.setItem("beitak_pending_user", JSON.stringify(pendingUser));
-    navigate("/verify-email");
+    setLoading(true);
+    try {
+    
+      const cred = await createUserWithEmailAndPassword(
+        auth,
+        formData.email.trim(),
+        formData.password
+      );
+
+   
+      const profile = {
+        fullName: formData.fullName.trim(),
+        email: formData.email.trim(),
+        phone: formData.phone.trim(),
+        role: safeRole,
+        ...(safeRole === "provider" && { specialty: formData.specialty }),
+        createdAt: serverTimestamp(),
+      };
+
+     
+      const batch = writeBatch(db);
+      batch.set(doc(db, "users", cred.user.uid), profile);
+
+   
+      if (safeRole === "provider") {
+        batch.set(doc(db, "providers", cred.user.uid), {
+          fullName: formData.fullName.trim(),
+          specialty: formData.specialty,
+          avatar: "",
+          location: "",
+          bio: "",
+          hourlyRate: 0,
+          rating: 0,
+          reviewsCount: 0,
+          createdAt: serverTimestamp(),
+        });
+      }
+
+      await batch.commit();
+
+      await sendEmailVerification(cred.user);
+
+  
+      const { createdAt, ...profileForState } = profile;
+      login({
+        uid: cred.user.uid,
+        ...profileForState,
+        emailVerified: false,
+      });
+
+      navigate("/verify-email");
+    } catch (err) {
+      if (err.code === "auth/email-already-in-use") {
+        setError("This email is already registered.");
+      } else if (err.code === "auth/invalid-email") {
+        setError("Please enter a valid email address.");
+      } else if (err.code === "auth/weak-password") {
+        setError("Password is too weak.");
+      } else {
+        console.error(err);
+        setError("Something went wrong. Please try again.");
+      }
+    } finally {
+      setLoading(false);
+    }
   };
 
   return (
@@ -142,15 +208,11 @@ export default function SignUp() {
                 className="auth-input"
               >
                 <option value="">-- Select Specialty --</option>
-                <option value="plumbing">Plumbing</option>
-                <option value="electricity">Electricity</option>
-                <option value="ac">AC Maintenance</option>
-                <option value="carpentry">Carpentry</option>
-                <option value="cleaning">Home Cleaning</option>
-                <option value="appliance">Appliance Repair</option>
-                <option value="gardening">Gardening</option>
-                <option value="moving">Moving&Packing</option>
-                <option value="painting">Painting</option>
+                {SPECIALTIES.map((s) => (
+                  <option key={s.value} value={s.value}>
+                    {s.label}
+                  </option>
+                ))}
               </select>
             </div>
           )}
@@ -179,8 +241,8 @@ export default function SignUp() {
             />
           </div>
 
-          <button type="submit" className="auth-submit-btn">
-            Create Account
+          <button type="submit" className="auth-submit-btn" disabled={loading}>
+            {loading ? "Creating account..." : "Create Account"}
           </button>
         </form>
 

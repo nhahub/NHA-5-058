@@ -1,56 +1,93 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { useNavigate, Link } from "react-router-dom";
+import { sendEmailVerification } from "firebase/auth";
+import { auth } from "../../firebase";
 import { useAuth } from "../../context/AuthContext";
 import "../../styles/auth.css";
 
 export default function VerifyEmail() {
   const navigate = useNavigate();
-  const { login } = useAuth(); // دالة تسجيل الدخول من المخزن المركزي
+  const { user, loading, login } = useAuth();
 
-  const [code, setCode] = useState("");
-  const [pendingUser, setPendingUser] = useState(null);
   const [error, setError] = useState("");
   const [resendMsg, setResendMsg] = useState("");
+  const [checking, setChecking] = useState(false);
+  const [cooldown, setCooldown] = useState(0);
+  const finished = useRef(false);
 
-  // قراءة بيانات المستخدم المؤقتة اللي اتسجلت في خطوة SignUp
+  // لو مفيش حساب مسجل، رجّعه لصفحة التسجيل
   useEffect(() => {
-    const saved = localStorage.getItem("beitak_pending_user");
-    if (saved) {
-      setPendingUser(JSON.parse(saved));
+    if (!loading && !auth.currentUser) {
+      navigate("/signup", { replace: true });
     }
-  }, []);
+  }, [loading, navigate]);
 
-  const handleVerify = (e) => {
-    e.preventDefault();
+  // التحقق من حالة الإيميل من Firebase
+  const checkVerified = async (showError = false) => {
+    if (!auth.currentUser || finished.current) return;
 
-    // التحقق إن الكود مكون من 6 أرقام
-    if (code.trim().length !== 6) {
-      setError("Please enter a 6-digit verification code.");
-      return;
-    }
+    try {
+      await auth.currentUser.reload();
 
-    // تجهيز بيانات الحساب النهائي (لو مفيش بيانات مؤقتة بنحط بيانات افتراضية للتجربة)
-    const verifiedUser = pendingUser || {
-      fullName: "User Beitak",
-      email: "user@beitak.com",
-      role: "customer",
-    };
+      if (auth.currentUser.emailVerified) {
+        finished.current = true;
+        const verifiedUser = { ...user, emailVerified: true };
+        login(verifiedUser);
 
-    // مسح البيانات المؤقتة وتسجيل الدخول رسمياً في التطبيق
-    localStorage.removeItem("beitak_pending_user");
-    login(verifiedUser);
-
-    // توجيه المستخدم حسب نوع حسابه
-    if (verifiedUser.role === "provider") {
-      navigate("/provider/dashboard");
-    } else {
-      navigate("/customer/dashboard");
+        if (verifiedUser.role === "provider") {
+          navigate("/provider/dashboard", { replace: true });
+        } else {
+          navigate("/customer/dashboard", { replace: true });
+        }
+      } else if (showError) {
+        setError("Your email is not verified yet. Please click the link in your inbox first.");
+      }
+    } catch (err) {
+      console.error(err);
+      if (showError) setError("Something went wrong. Please try again.");
     }
   };
 
-  const handleResend = () => {
+  // فحص تلقائي كل 3 ثواني
+  useEffect(() => {
+    if (loading || !user) return;
+    const id = setInterval(() => checkVerified(false), 3000);
+    return () => clearInterval(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loading, user]);
+
+  // عداد إعادة الإرسال
+  useEffect(() => {
+    if (cooldown <= 0) return;
+    const id = setTimeout(() => setCooldown((c) => c - 1), 1000);
+    return () => clearTimeout(id);
+  }, [cooldown]);
+
+  const handleManualCheck = async () => {
     setError("");
-    setResendMsg("A new verification code has been sent to your email.");
+    setChecking(true);
+    await checkVerified(true);
+    setChecking(false);
+  };
+
+  const handleResend = async () => {
+    setError("");
+    setResendMsg("");
+
+    if (!auth.currentUser || cooldown > 0) return;
+
+    try {
+      await sendEmailVerification(auth.currentUser);
+      setResendMsg("A new verification link has been sent to your email.");
+      setCooldown(60);
+    } catch (err) {
+      if (err.code === "auth/too-many-requests") {
+        setError("Too many requests. Please wait a few minutes and try again.");
+      } else {
+        console.error(err);
+        setError("Could not send the email. Please try again.");
+      }
+    }
   };
 
   return (
@@ -58,8 +95,9 @@ export default function VerifyEmail() {
       <div className="auth-card">
         <h2 className="auth-title">Verify Email Address</h2>
         <p className="auth-subtitle">
-          We have sent a 6-digit verification code to{" "}
-          <strong>{pendingUser?.email || "your email address"}</strong>
+          We have sent a verification link to{" "}
+          <strong>{auth.currentUser?.email || "your email address"}</strong>.
+          Open your inbox (and the spam folder) and click the link.
         </p>
 
         {error && <div className="auth-error">{error}</div>}
@@ -79,37 +117,27 @@ export default function VerifyEmail() {
           </div>
         )}
 
-        <form onSubmit={handleVerify} className="auth-form">
-          <div className="auth-input-group">
-            <label className="auth-label">Verification Code (6 digits)</label>
-            <input
-              type="text"
-              maxLength={6}
-              placeholder="e.g., 123456"
-              value={code}
-              onChange={(e) => {
-                setCode(e.target.value);
-                setError("");
-              }}
-              className="auth-input"
-              style={{ textAlign: "center", letterSpacing: "6px", fontSize: "18px" }}
-            />
-          </div>
-
-          <button type="submit" className="auth-submit-btn">
-            Verify Account and Login
+        <div className="auth-form">
+          <button
+            type="button"
+            onClick={handleManualCheck}
+            className="auth-submit-btn"
+            disabled={checking}
+          >
+            {checking ? "Checking..." : "I have verified my email"}
           </button>
-        </form>
+        </div>
 
         <p className="auth-footer">
-          Didn't receive the code?{" "}
+          Didn't receive the email?{" "}
           <button
             type="button"
             onClick={handleResend}
+            disabled={cooldown > 0}
             className="auth-link"
             style={{ background: "none", border: "none", cursor: "pointer", padding: 0 }}
           >
-            Resend Code
+            {cooldown > 0 ? `Resend in ${cooldown}s` : "Resend Link"}
           </button>
         </p>
 

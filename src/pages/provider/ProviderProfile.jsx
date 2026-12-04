@@ -1,6 +1,9 @@
-
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { useOutletContext } from "react-router-dom";
+import { doc, getDoc, writeBatch } from "firebase/firestore";
+import { db } from "../../firebase";
+import { useAuth } from "../../context/AuthContext";
+import { SPECIALTIES } from "../../constants/specialties";
 import {
   formatProviderCurrency,
   formatProviderDate,
@@ -14,7 +17,40 @@ export default function ProviderProfile() {
     setProviderProfile,
     transactions,
   } = useOutletContext();
+  const { user, login } = useAuth();
+
   const [saved, setSaved] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+
+ 
+  const [publicInfo, setPublicInfo] = useState({
+    location: "",
+    bio: "",
+    hourlyRate: "",
+  });
+
+  // تحميل البيانات العامة من Firestore
+  useEffect(() => {
+    if (!user?.uid) return;
+    let cancelled = false;
+
+    getDoc(doc(db, "providers", user.uid))
+      .then((snap) => {
+        if (cancelled || !snap.exists()) return;
+        const data = snap.data();
+        setPublicInfo({
+          location: data.location || "",
+          bio: data.bio || "",
+          hourlyRate: data.hourlyRate ? String(data.hourlyRate) : "",
+        });
+      })
+      .catch((err) => console.error("Error loading provider profile:", err));
+
+    return () => {
+      cancelled = true;
+    };
+  }, [user?.uid]);
 
   const totalEarnings = earningsByMonth.reduce(
     (total, month) => total + month.amount,
@@ -36,11 +72,63 @@ export default function ProviderProfile() {
       [name]: value,
     }));
     setSaved(false);
+    setError("");
   };
 
-  const handleSubmit = (event) => {
+  const updatePublicField = (event) => {
+    const { name, value } = event.target;
+    setPublicInfo((current) => ({ ...current, [name]: value }));
+    setSaved(false);
+    setError("");
+  };
+
+  const handleSubmit = async (event) => {
     event.preventDefault();
-    setSaved(true);
+    if (!user?.uid) return;
+
+    const fullName = providerProfile.fullName.trim();
+    const phone = providerProfile.phone.trim();
+    const specialty = providerProfile.specialty;
+    const hourlyRate = Number(publicInfo.hourlyRate) || 0;
+
+    if (hourlyRate < 0) {
+      setError("Visit fee cannot be negative.");
+      return;
+    }
+
+    setSaving(true);
+    setError("");
+
+    try {
+      // الكتابة في الاتنين مع بعض أو مفيش (من غير تعديل role أو rating)
+      const batch = writeBatch(db);
+
+      batch.update(doc(db, "users", user.uid), {
+        fullName,
+        phone,
+        specialty,
+      });
+
+      batch.update(doc(db, "providers", user.uid), {
+        fullName,
+        specialty,
+        location: publicInfo.location.trim(),
+        bio: publicInfo.bio.trim(),
+        hourlyRate,
+      });
+
+      await batch.commit();
+
+      // تحديث بيانات المستخدم في AuthContext
+      login({ ...user, fullName, phone, specialty });
+
+      setSaved(true);
+    } catch (err) {
+      console.error(err);
+      setError("Could not save your profile. Please try again.");
+    } finally {
+      setSaving(false);
+    }
   };
 
   return (
@@ -82,14 +170,20 @@ export default function ProviderProfile() {
             <div>
               <h2 className="provider-card-title">Provider Profile</h2>
               <p className="provider-card-subtitle">
-                Updates are shared across Provider pages until refresh.
+                Your name, specialty, area, bio and visit fee are shown to customers.
               </p>
             </div>
           </div>
 
           {saved && (
             <p className="provider-alert provider-alert--success" role="status">
-              Profile changes saved for this demo session.
+              Profile saved successfully.
+            </p>
+          )}
+
+          {error && (
+            <p className="provider-alert provider-alert--error" role="alert">
+              {error}
             </p>
           )}
 
@@ -113,11 +207,12 @@ export default function ProviderProfile() {
                 id="provider-email"
                 name="email"
                 type="email"
-                value={providerProfile.email}
-                onChange={updateProfileField}
+                value={user?.email || providerProfile.email}
                 className="provider-input"
                 autoComplete="email"
-                required
+                readOnly
+                disabled
+                style={{ opacity: 0.7, cursor: "not-allowed" }}
               />
             </div>
             <div className="provider-field">
@@ -135,22 +230,64 @@ export default function ProviderProfile() {
             </div>
             <div className="provider-field">
               <label htmlFor="provider-specialty">Specialty</label>
-              <input
+              <select
                 id="provider-specialty"
                 name="specialty"
-                type="text"
                 value={providerProfile.specialty}
                 onChange={updateProfileField}
                 className="provider-input"
                 required
+              >
+                <option value="">-- Select Specialty --</option>
+                {SPECIALTIES.map((s) => (
+                  <option key={s.value} value={s.value}>
+                    {s.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="provider-field">
+              <label htmlFor="provider-location">Area (e.g., Smouha, Alexandria)</label>
+              <input
+                id="provider-location"
+                name="location"
+                type="text"
+                value={publicInfo.location}
+                onChange={updatePublicField}
+                className="provider-input"
+              />
+            </div>
+            <div className="provider-field">
+              <label htmlFor="provider-rate">Visit fee (EGP)</label>
+              <input
+                id="provider-rate"
+                name="hourlyRate"
+                type="number"
+                min="0"
+                value={publicInfo.hourlyRate}
+                onChange={updatePublicField}
+                className="provider-input"
+              />
+            </div>
+            <div className="provider-field provider-field--full">
+              <label htmlFor="provider-bio">Short bio</label>
+              <textarea
+                id="provider-bio"
+                name="bio"
+                rows={3}
+                maxLength={300}
+                value={publicInfo.bio}
+                onChange={updatePublicField}
+                className="provider-input"
               />
             </div>
             <div className="provider-form-actions provider-field--full">
               <button
                 type="submit"
                 className="provider-button provider-button--primary"
+                disabled={saving}
               >
-                Save Profile
+                {saving ? "Saving..." : "Save Profile"}
               </button>
             </div>
           </form>

@@ -1,15 +1,16 @@
 import { useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link } from "react-router-dom";
+import { sendPasswordResetEmail } from "firebase/auth";
+import { auth } from "../../firebase";
 import "../../styles/auth.css";
 
 export default function ForgotPassword() {
-  const navigate = useNavigate();
-
   const [email, setEmail] = useState("");
   const [error, setError] = useState("");
   const [sent, setSent] = useState(false);
+  const [loading, setLoading] = useState(false);
 
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault();
 
     // التحقق من إدخال البريد الإلكتروني
@@ -18,14 +19,25 @@ export default function ForgotPassword() {
       return;
     }
 
-    // حفظ الإيميل مؤقتاً لعرضه في الصفحة التالية
-    localStorage.setItem("beitak_reset_email", email);
-    setSent(true);
-
-    // الانتقال لصفحة تعيين كلمة المرور الجديدة بعد ثانية ونصف
-    setTimeout(() => {
-      navigate("/reset-password");
-    }, 1500);
+    setLoading(true);
+    try {
+      await sendPasswordResetEmail(auth, email.trim());
+      setSent(true);
+    } catch (err) {
+      if (err.code === "auth/invalid-email") {
+        setError("Please enter a valid email address.");
+      } else if (err.code === "auth/too-many-requests") {
+        setError("Too many requests. Please try again later.");
+      } else if (err.code === "auth/user-not-found") {
+        // نفس رسالة النجاح عشان ما نكشفش هل الإيميل مسجل ولا لأ
+        setSent(true);
+      } else {
+        console.error(err);
+        setError("Something went wrong. Please try again.");
+      }
+    } finally {
+      setLoading(false);
+    }
   };
 
   return (
@@ -33,7 +45,7 @@ export default function ForgotPassword() {
       <div className="auth-card">
         <h2 className="auth-title">Forgot your password?</h2>
         <p className="auth-subtitle">
-          Enter your email address and we'll send you a code to reset your password
+          Enter your email address and we'll send you a link to reset your password
         </p>
 
         {error && <div className="auth-error">{error}</div>}
@@ -50,7 +62,8 @@ export default function ForgotPassword() {
               border: "1px solid #a7f3d0",
             }}
           >
-            A verification code has been sent to <strong>{email}</strong>. Please check your inbox.
+            If an account exists for <strong>{email}</strong>, a password reset link has been
+            sent. Please check your inbox and spam folder.
           </div>
         )}
 
@@ -64,13 +77,14 @@ export default function ForgotPassword() {
               onChange={(e) => {
                 setEmail(e.target.value);
                 setError("");
+                setSent(false);
               }}
               className="auth-input"
             />
           </div>
 
-          <button type="submit" className="auth-submit-btn">
-            Send Verification Code
+          <button type="submit" className="auth-submit-btn" disabled={loading}>
+            {loading ? "Sending..." : "Send Reset Link"}
           </button>
         </form>
 

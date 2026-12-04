@@ -14,7 +14,6 @@ import Login from "./pages/authentication/Login";
 import SignUp from "./pages/authentication/SignUp";
 import VerifyEmail from "./pages/authentication/VerifyEmail";
 import ForgotPassword from "./pages/authentication/ForgotPassword";
-import ResetPassword from "./pages/authentication/ResetPassword";
 
 // Customer Module
 import CustomerLayout from "./components/customer/CustomerLayout";
@@ -39,12 +38,28 @@ import ManageUsers from "./pages/admin/ManageUsers";
 import AllBookings from "./pages/admin/AllBookings";
 
 function ProtectedRoute({ children, allowedRole }) {
-  const { user } = useAuth();
+  const { user, loading } = useAuth();
 
+
+  if (loading) {
+    return (
+      <div style={{ padding: "40px", textAlign: "center" }}>
+        Loading...
+      </div>
+    );
+  }
+
+ 
   if (!user) {
     return <Navigate to="/login" replace />;
   }
 
+
+  if (!user.emailVerified) {
+    return <Navigate to="/verify-email" replace />;
+  }
+
+ 
   if (allowedRole && user.role !== allowedRole) {
     return <Navigate to="/login" replace />;
   }
@@ -69,7 +84,8 @@ export default function App() {
         <Route path="/signup" element={<SignUp />} />
         <Route path="/verify-email" element={<VerifyEmail />} />
         <Route path="/forgot-password" element={<ForgotPassword />} />
-        <Route path="/reset-password" element={<ResetPassword />} />
+        {/* تعيين كلمة المرور بيتم من صفحة Firebase عن طريق الرابط في الإيميل */}
+        <Route path="/reset-password" element={<Navigate to="/login" replace />} />
 
         {/* Protected Customer Routes */}
         <Route

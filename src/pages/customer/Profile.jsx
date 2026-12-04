@@ -1,32 +1,83 @@
 import { useState } from "react";
 import { useAuth } from "../../context/AuthContext";
+``
+const resizeImage = (file, maxSize = 256) =>
+  new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = reject;
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = reject;
+      img.onload = () => {
+        const scale = Math.min(maxSize / img.width, maxSize / img.height, 1);
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.round(img.width * scale);
+        canvas.height = Math.round(img.height * scale);
+        canvas.getContext("2d").drawImage(img, 0, 0, canvas.width, canvas.height);
+        resolve(canvas.toDataURL("image/jpeg", 0.8));
+      };
+      img.src = reader.result;
+    };
+    reader.readAsDataURL(file);
+  });
 
 export default function Profile() {
   const { user, updateUser } = useAuth();
 
   const [avatar, setAvatar] = useState(user?.avatar || "");
-  const [fullName, setFullName] = useState(user?.fullName || "sarah27osama");
-  const [email, setEmail] = useState(user?.email || "sarah27osama@gmail.com");
-  const [phone, setPhone] = useState(user?.phone || "01012345678");
-  const [address, setAddress] = useState(user?.address || "Smouha, Alexandria");
+  const [fullName, setFullName] = useState(user?.fullName || "");
+  const [phone, setPhone] = useState(user?.phone || "");
+  const [address, setAddress] = useState(user?.address || "");
   const [saved, setSaved] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
 
-  const handleImageChange = (e) => {
+  const handleImageChange = async (e) => {
     const file = e.target.files[0];
     if (!file) return;
 
-    const reader = new FileReader();
-    reader.onloadend = () => {
-      setAvatar(reader.result);
-    };
-    reader.readAsDataURL(file);
+    if (!file.type.startsWith("image/")) {
+      setError("Please choose an image file.");
+      return;
+    }
+
+    if (file.size > 5 * 1024 * 1024) {
+      setError("Image is too large. Please choose one under 5MB.");
+      return;
+    }
+
+    try {
+      const resized = await resizeImage(file);
+      setAvatar(resized);
+      setError("");
+    } catch (err) {
+      console.error(err);
+      setError("Could not read this image. Please try another one.");
+    }
   };
 
-  const handleSave = (e) => {
+  const handleSave = async (e) => {
     e.preventDefault();
-    updateUser({ avatar, fullName, email, phone, address });
-    setSaved(true);
-    setTimeout(() => setSaved(false), 3000);
+    setError("");
+    setSaving(true);
+
+    try {
+      // بنبعت الحقول المسموح تعديلها بس (مفيش role ولا email)
+      await updateUser({
+        avatar,
+        fullName: fullName.trim(),
+        phone: phone.trim(),
+        address: address.trim(),
+      });
+
+      setSaved(true);
+      setTimeout(() => setSaved(false), 3000);
+    } catch (err) {
+      console.error(err);
+      setError("Could not save your changes. Please try again.");
+    } finally {
+      setSaving(false);
+    }
   };
 
   return (
@@ -51,6 +102,23 @@ export default function Profile() {
           }}
         >
           Profile updated successfully!
+        </div>
+      )}
+
+      {error && (
+        <div
+          style={{
+            backgroundColor: "#fef2f2",
+            color: "#dc2626",
+            padding: "12px 16px",
+            borderRadius: "8px",
+            marginBottom: "20px",
+            border: "1px solid #fecaca",
+            fontSize: "14px",
+            fontWeight: "600",
+          }}
+        >
+          {error}
         </div>
       )}
 
@@ -81,7 +149,7 @@ export default function Profile() {
                 style={{ width: "100%", height: "100%", objectFit: "cover" }}
               />
             ) : (
-              fullName.charAt(0).toUpperCase()
+              (fullName.charAt(0) || "?").toUpperCase()
             )}
           </div>
 
@@ -109,7 +177,7 @@ export default function Profile() {
               style={{ display: "none" }}
             />
             <p style={{ fontSize: "12px", color: "#64748b", margin: "6px 0 0 0" }}>
-              JPG, PNG or WEBP (Max 2MB)
+              JPG, PNG or WEBP (resized automatically)
             </p>
           </div>
         </div>
@@ -132,9 +200,10 @@ export default function Profile() {
             <input
               type="email"
               className="profile-soft-input"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              required
+              value={user?.email || ""}
+              readOnly
+              disabled
+              style={{ opacity: 0.7, cursor: "not-allowed" }}
             />
           </div>
 
@@ -166,8 +235,9 @@ export default function Profile() {
             type="submit"
             className="customer-primary-btn"
             style={{ padding: "12px 28px", fontSize: "15px" }}
+            disabled={saving}
           >
-            Save Changes
+            {saving ? "Saving..." : "Save Changes"}
           </button>
         </div>
       </form>
